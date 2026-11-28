@@ -10,9 +10,12 @@ In this step, you'll set up a secure server-side process to exchange the authori
 
 1.  **Create a server-side “callback” endpoint**: Set up a secure server-side endpoint in your application
     to handle the exchange of authorization codes for access tokens.
-    This endpoint should be accessible only by your application's backend to ensure the security of the process.
-    This endpoint will receive the authorization code as a query parameter from your frontend
+    This endpoint will receive the authorization code as a query parameter from your frontend (or, in the Redirect flow, from Chart Connect's redirect)
     and communicate with Chart's API to obtain the access token. Example: `https://example.com/api/chart/callback`.
+
+        - Require your user to be signed in to your application, and store the resulting access token for that signed-in user.
+        - In the Redirect flow, check that the `state` query parameter matches the value you stored in the user's session
+          before exchanging the `code`, and reject the request if it does not. See [Verify the `state` parameter](#verify-the-state-parameter).
 
         > You can reuse this same endpoint to support a Redirect Chart Connect flow as well.
         Just make sure to add the `redirect_uri` to the whitelist in your Chart Developer Dashboard.
@@ -82,6 +85,64 @@ In this step, you'll set up a secure server-side process to exchange the authori
 5.  **Handle errors**: If the `/auth/token` endpoint returns an error, your server-side code should handle it gracefully.
     Common error scenarios include invalid or expired authorization codes, incorrect client IDs or secrets,
     or mismatched redirect URIs. Display a helpful error message to the user or retry the authentication flow as needed.
+
+## Verify the `state` parameter
+
+In the Redirect flow, Chart Connect returns the `state` value you [included in the Chart Connect URL](/implementation/connect/set-up-chart-connect#protect-the-redirect-with-state)
+as a query parameter, next to the `code`. Before exchanging the `code`, your callback should:
+
+1. Require your user to be signed in to your application.
+2. Compare the `state` query parameter with the value stored in that user's session, and reject the request if it is missing or does not match.
+3. Remove the stored value so that it can only be used once.
+
+```javascript Express
+const crypto = require("crypto");
+
+// requireLogin is your application's own authentication middleware
+app.get("/api/chart/callback", requireLogin, async (req, res) => {
+  const { code, state } = req.query;
+  const expectedState = req.session.chartConnectState;
+  delete req.session.chartConnectState; // single use
+
+  if (
+    typeof code !== "string" ||
+    typeof state !== "string" ||
+    typeof expectedState !== "string" ||
+    !safeEqual(state, expectedState)
+  ) {
+    return res.status(400).send("Invalid authorization response");
+  }
+
+  const response = await fetch("https://api.trychart.com/auth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: process.env.CHART_CLIENT_ID,
+      client_secret: process.env.CHART_CLIENT_SECRET,
+      code,
+      redirect_uri: "https://example.com/api/chart/callback",
+    }),
+  });
+  if (!response.ok) {
+    return res.status(502).send("Could not connect tax records");
+  }
+
+  const { taxpayer_id, access_token } = await response.json();
+  // Store the token server-side for the signed-in user; never send it to the browser
+  await saveChartConnection(req.user.id, { taxpayer_id, access_token });
+
+  res.redirect("/tax-records");
+});
+
+function safeEqual(a, b) {
+  const bufferA = Buffer.from(a);
+  const bufferB = Buffer.from(b);
+  return bufferA.length === bufferB.length && crypto.timingSafeEqual(bufferA, bufferB);
+}
+```
+
+In the Embedded flow, Chart Connect does not return a `state` value. Your frontend receives the `code` in `onSuccess`
+and sends it to this endpoint from the user's signed-in session, so the endpoint should still require the user to be signed in.
 
 ## Checkpoint + Next Step
 
