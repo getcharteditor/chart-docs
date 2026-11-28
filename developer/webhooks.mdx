@@ -17,35 +17,133 @@ In this guide, we will walk you through what you will need to set up webhooks:
 Create a public endpoint that Chart can send events to. This endpoint should use HTTPS and
 should accept POST requests with the `chart-signature` header.
 
+Your endpoint must verify the signature against the **raw** request body, exactly as Chart sent it,
+before it parses or processes the event (see [Validate the requests](#validate-the-requests)).
+Body parsers such as `express.json()` re-serialize the payload, so the signature will no longer match.
+The examples below read the raw body, verify the signature, and reject the request with a `400` before any processing if verification fails.
+
 <CodeGroup>
 
-```javascript Next.js
-import type { NextApiRequest, NextApiResponse } from "next";
+```typescript Next.js (App Router)
+// app/api/webhooks/chart/route.ts
+import crypto from "node:crypto";
 
-export default (req: NextApiRequest, res: NextApiResponse) => {
-  if (req.method === "POST") {
-    const payload = req.body;
-    const sigHeader = req.headers["chart-signature"];
+export const runtime = "nodejs";
 
-    // Verify the signature and process the event
-    res.status(200).end();
+// The signing secret for this endpoint, from the Chart Dashboard
+const WEBHOOK_SECRET = process.env.CHART_WEBHOOK_SECRET!;
+// Reject events issued more than 5 minutes from now (Chart timestamps are in milliseconds)
+const TOLERANCE_MS = 5 * 60 * 1000;
+
+function verifyChartSignature(
+  rawBody: string,
+  header: string | null,
+  secret: string
+): boolean {
+  if (!header) return false;
+
+  // Header format: t=<issued_timestamp>,v1=<signature_hash>
+  let timestamp: string | undefined;
+  let signature: string | undefined;
+  for (const part of header.split(",")) {
+    const [key, value] = part.trim().split("=", 2);
+    if (key === "t") timestamp = value;
+    if (key === "v1") signature = value;
   }
-};
+  if (!timestamp || !signature || !/^\d+$/.test(timestamp)) return false;
+
+  if (Math.abs(Date.now() - Number(timestamp)) > TOLERANCE_MS) return false;
+
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}.${rawBody}`, "utf8")
+    .digest("hex");
+
+  const expectedBuffer = Buffer.from(expected, "utf8");
+  const signatureBuffer = Buffer.from(signature, "utf8");
+  return (
+    expectedBuffer.length === signatureBuffer.length &&
+    crypto.timingSafeEqual(expectedBuffer, signatureBuffer)
+  );
+}
+
+export async function POST(req: Request) {
+  // Read the raw body; do not call req.json() before verifying
+  const rawBody = await req.text();
+
+  if (
+    !verifyChartSignature(rawBody, req.headers.get("chart-signature"), WEBHOOK_SECRET)
+  ) {
+    return new Response("Invalid signature", { status: 400 });
+  }
+
+  const event = JSON.parse(rawBody);
+
+  // Store the event for asynchronous processing, then respond right away
+  // await queue.add(event);
+
+  return new Response(null, { status: 200 });
+}
 ```
 
 ```javascript Express
+const crypto = require("crypto");
 const express = require("express");
+
 const app = express();
 
-app.use(express.json());
+// The signing secret for this endpoint, from the Chart Dashboard
+const WEBHOOK_SECRET = process.env.CHART_WEBHOOK_SECRET;
+// Reject events issued more than 5 minutes from now (Chart timestamps are in milliseconds)
+const TOLERANCE_MS = 5 * 60 * 1000;
 
-app.post("/webhook", (req, res) => {
-  const payload = req.body;
-  const sigHeader = req.headers["chart-signature"];
+function verifyChartSignature(rawBody, header, secret) {
+  if (typeof header !== "string" || !Buffer.isBuffer(rawBody)) return false;
 
-  // Verify the signature and process the event
-  res.sendStatus(200);
-});
+  // Header format: t=<issued_timestamp>,v1=<signature_hash>
+  let timestamp;
+  let signature;
+  for (const part of header.split(",")) {
+    const [key, value] = part.trim().split("=", 2);
+    if (key === "t") timestamp = value;
+    if (key === "v1") signature = value;
+  }
+  if (!timestamp || !signature || !/^\d+$/.test(timestamp)) return false;
+
+  if (Math.abs(Date.now() - Number(timestamp)) > TOLERANCE_MS) return false;
+
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${timestamp}.`, "utf8")
+    .update(rawBody)
+    .digest("hex");
+
+  const expectedBuffer = Buffer.from(expected, "utf8");
+  const signatureBuffer = Buffer.from(signature, "utf8");
+  return (
+    expectedBuffer.length === signatureBuffer.length &&
+    crypto.timingSafeEqual(expectedBuffer, signatureBuffer)
+  );
+}
+
+// Use express.raw() for this route so req.body is the unparsed Buffer.
+// Register it before any app-wide express.json() middleware.
+app.post(
+  "/webhook",
+  express.raw({ type: "application/json" }),
+  (req, res) => {
+    if (!verifyChartSignature(req.body, req.get("chart-signature"), WEBHOOK_SECRET)) {
+      return res.status(400).send("Invalid signature");
+    }
+
+    const event = JSON.parse(req.body.toString("utf8"));
+
+    // Store the event for asynchronous processing, then respond right away
+    // queue.add(event);
+
+    res.sendStatus(200);
+  }
+);
 ```
 
 </CodeGroup>
@@ -85,26 +183,35 @@ Chart includes a unique signature in each webhook request that it sends, allowin
 In order to verify this signature, you must obtain the secret that is generated for you when you set up your webhook endpoint in the Chart dashboard.
 Ensure that this secret is stored securely on your webhook endpoint server as an environment variable.
 
-To implement webhook validation, you'll need to use the following steps:
+To implement webhook validation, you'll need to use the following steps.
+The [examples above](#1-set-up-your-webhook-endpoint) implement all of them.
 
 First, extract the timestamp and signature from the header.
-There are two values to parse from the `Chart-Signature`header, delimited by a `,` character.
+The `Chart-Signature` header has the form `t=<issued_timestamp>,v1=<signature_hash>`: two key-value pairs delimited by a `,` character.
 
 | Key              | Value                                                                                           |
 | ---------------- | ----------------------------------------------------------------------------------------------- |
 | issued_timestamp | The number of milliseconds since the epoch time at which the event was issued, prefixed by `t=` |
 | signature_hash   | The HMAC SHA256 hashed signature for the request, prefixed by `v1=`                             |
 
-To avoid replay attacks, we suggest validating that the `issued_timestamp` does not differ too much from the current time.
+If the header is missing, or either value is missing or malformed, reject the request.
+
+Next, check that the `issued_timestamp` is within a tolerance of the current time (for example, 5 minutes),
+and reject the request if it is not. This keeps a previously delivered request from being accepted again later.
+Chart signs every delivery attempt, including retries, with a new timestamp, so a short tolerance does not affect retries.
+Remember that the timestamp is in milliseconds.
 
 Next, construct the expected signature. The expected signature is computed from the concatenation of:
 
 1. `issued_timestamp`
 2. The `.` character
-3. The request's body as a utf-8 decoded string
+3. The raw request body, exactly as received (before any JSON parsing)
 
 Hash the string using HMAC SHA256, using the webhook secret as the key. The expected signature will be the hex digest of the hash.
-Finally, compare signatures to make sure the webhook request is valid.
+
+Finally, compare the expected signature with `signature_hash` using a constant-time comparison,
+such as `crypto.timingSafeEqual` in Node.js, rather than `===`.
+If the signatures do not match, respond with a `400` status code and do not process the event.
 
 Once you've determined the event request is validly signed, it's safe to use the event payload in your application's business logic.
 
