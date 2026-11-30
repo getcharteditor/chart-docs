@@ -13,7 +13,7 @@ Chart Connect is configurable with the following parameters:
 | -------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `client_id`    | true          | Your `client_id`, a unique identifier for your application.                                                                                                                                                                                   |
 | `redirect_uri` | redirect only | The URI your user is redirected to after successfully granting your application access to their system. This value must match one of your application's configured [redirect URIs](/implementation/connect/create-dev-account#redirect-uris). |
-| `state`        | optional      | An optional value included as a query parameter in the response back to your application. This value is often used to identify a user and/or prevent cross-site request forgery.                                                              |
+| `state`        | recommended   | Returned unchanged as a `state` query parameter when Chart Connect redirects your user back to your `redirect_uri`. Generate a random, unguessable value for each authorization attempt, store it in your user's session, and [verify it in your callback](/implementation/connect/retrieve-access-token#verify-the-state-parameter) before exchanging the `code`. Not returned in the Embedded flow. |
 
 Chart provides two options to setup Chart Connect: [Redirect](#redirect-to-chart-connect) or [Embedded](#embedded-chart-connect).
 
@@ -56,6 +56,7 @@ The `redirect_uri` must be set in the [Chart Developer Dashboard](https://dashbo
 https://connect.trychart.com?
 client_id=<your_client_id>
 &redirect_uri=https://example.com
+&state=<random_state_value>
 ```
 
 The redirect authorization flow consists of four steps:
@@ -63,15 +64,48 @@ The redirect authorization flow consists of four steps:
 1. **Open Chart Connect** — Your application redirects your user's browser to Chart Connect to initiate the authorization flow.
 2. **Obtain consent** — Chart Connect prompts your user to log in to their tax system and grant your application access to the permissions you are requesting.
 3. **Retrieve the authorization code** — If your user successfully connects and grants your application access to their system,
-   Chart Connect will redirect their browser to a specified `redirect_uri` with a short-lived authorization `code`.
+   Chart Connect will redirect their browser to a specified `redirect_uri` with a short-lived authorization `code` and the `state` you provided.
+   Verify the `state` before using the `code`.
 4. **Exchange the code for an access token** — Before sending API requests, your application will exchange the short-lived code
    for a long-lived `access_token` that represents your application's access to your user's tax system.
+
+### Protect the redirect with `state`
+
+Before sending your user to Chart Connect, generate a random `state` value for that user's session,
+store it server-side (for example, in your session store), and include it in the Chart Connect URL.
+When Chart Connect redirects back to your `redirect_uri`, it includes the same `state` value alongside the `code`.
+Your callback must check that the two values match before exchanging the `code`
+(see [Retrieve Access Token](/implementation/connect/retrieve-access-token#verify-the-state-parameter)).
+This ensures the `code` your callback receives comes from an authorization flow that your signed-in user started.
+
+```javascript Express
+const crypto = require("crypto");
+
+// requireLogin is your application's own authentication middleware
+app.get("/connect-tax-records", requireLogin, (req, res) => {
+  // A new, unguessable value for every authorization attempt
+  const state = crypto.randomBytes(32).toString("hex");
+  req.session.chartConnectState = state;
+
+  const url = new URL("https://connect.trychart.com");
+  url.searchParams.set("client_id", process.env.CHART_CLIENT_ID);
+  url.searchParams.set("redirect_uri", "https://example.com/api/chart/callback");
+  url.searchParams.set("state", state);
+
+  res.redirect(url.toString());
+});
+```
 
 ## Embedded Chart Connect
 
 The Chart-provided SDK embeds the Chart Connect screen into your application.
 The user will remain entirely on your application throughout the process.
-When the `onSuccess` event is called by the SDK, simply pass the `code` to your internal callback endpoint as a query parameter.
+When the `onSuccess` event is called by the SDK, pass the `code` to your internal callback endpoint as a query parameter,
+in a request made from your user's signed-in session in your application.
+
+In the embedded flow, the `code` is delivered to your page through `onSuccess` rather than through a redirect,
+and Chart Connect does not return a `state` value. Your callback endpoint should still require your user to be signed in,
+and store the resulting access token for that user.
 
 > NOTE: You should not include a `redirect_uri` if using the embedded flow.
 > Because the entire flow is already self-contained in your app, no redirect is necessary.
@@ -92,7 +126,6 @@ const App = () => {
   // 1. Initialize Chart Connect
   const { open } = useChartConnect({
     clientId: "<your-client-id>",
-    state: "", // optional
     onSuccess,
     onError,
     onClose,
@@ -117,7 +150,6 @@ const App = () => {
       };
       const connect = ChartConnect.initialize({
         clientId: "<your-client-id>",
-        state: "", // optional
         onSuccess,
         onError,
         onClose,

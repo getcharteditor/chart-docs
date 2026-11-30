@@ -53,12 +53,18 @@ to the following URL on your browser. Copy the url below, open up your favorite 
 (Notes, TextEdit, VS Code, etc), paste, and replace `<your_client_id>` with the client id found
 in your [Chart Dashboard](https://dashboard.trychart.com/).
 Remove the angle brackets when replacing `<your_client_id>`.
+Also replace `<random_state_value>` with a random string.
 
 ```shell
 https://connect.trychart.com?
 client_id=<your_client_id>
 &redirect_uri=https://example.com
+&state=<random_state_value>
 ```
+
+Chart Connect returns the `state` value unchanged when it redirects back to your `redirect_uri`.
+In your application, generate a new random `state` for each user session, store it, and check that it matches
+before exchanging the `code` (see [Set Up Chart Connect](/implementation/connect/set-up-chart-connect#protect-the-redirect-with-state)).
 
 ## Log in to a TurboTax account
 
@@ -69,7 +75,8 @@ Select the TurboTax provider on the selector page and log in with real Intuit cr
 ## Exchange the authorization code for an access token
 
 After successfully logging in via Chart Connect, your browser will be redirected to `https://example.com`
-with the query parameter `code` in the browser URL. Copy the `code` from the url and save it in your text editor.
+with the query parameters `code` and `state` in the browser URL. Check that `state` matches the value you used above,
+then copy the `code` from the url and save it in your text editor.
 In a production system, however, the browser will redirect to your url and
 your application will automatically copy the `code` and perform the remaining steps programmatically.
 
