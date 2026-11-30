@@ -292,43 +292,6 @@
         }
       }
     },
-    "/providers/irs/f8821": {
-      "post": {
-        "description": "Submit an IRS 8821 form.",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IRS8821FormState"
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "clientAuth": []
-          }
-        ],
-        "responses": {
-          "201": {
-            "description": "IRS 8821 Form Submission Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "authorizationCode": {
-                      "type": "string",
-                      "example": "578453a7dc8f1fdcb237d96a98c6b5ef6282108c"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/providers/irs/f8821/unsigned": {
       "post": {
         "description": "Download an unsigned IRS Form 8821.",
@@ -964,40 +927,6 @@
             "type": "string"
           }
         }
-      },
-      "IRS8821FormState": {
-        "type": "object",
-        "properties": {
-          "personalInfo": {
-            "$ref": "#/components/schemas/PersonalInfoInput"
-          },
-          "businessInfo": {
-            "$ref": "#/components/schemas/BusinessInfoInput"
-          },
-          "address": {
-            "$ref": "#/components/schemas/AddressInput"
-          },
-          "signatureBase64": {
-            "type": "string",
-            "description": "Base64 encoded signature image. Only supply the base64 string, not the 'data:image/png;base64,' prefix."
-          },
-          "signatureText": {
-            "type": "string",
-            "description": "The typed name of the signer.",
-            "minLength": 1
-          },
-          "form56": {
-            "$ref": "#/components/schemas/IRS56FormState",
-            "description": "IRS Form 56 (https://www.irs.gov/pub/irs-pdf/f56.pdf). Only required if the signer of the form 8821 is the fiduciary and not the taxpayer."
-          },
-          "extraDesignees": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CAFDesignee"
-            }
-          }
-        },
-        "required": ["personalInfo", "address"]
       },
       "UnsignedIRS8821FormState": {
         "type": "object",
